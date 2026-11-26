@@ -512,6 +512,7 @@ const inviteSuggestions = document.getElementById("invite-suggestions");
 const newInvitePerson = document.getElementById("new-invite-person");
 const newInviteStatus = document.getElementById("new-invite-status");
 const addInviteBtn = document.getElementById("add-invite-btn");
+const walkInBtn = document.getElementById("walk-in-btn");
 const aiInviteBtn = document.getElementById("ai-invite-btn");
 const copyInviteBtn = document.getElementById("copy-invite-btn");
 const inviteAiStatus = document.getElementById("invite-ai-status");
@@ -4946,6 +4947,8 @@ const INVITE_STATUSES = [
   "已回覆可以",
   "已回覆不行",
 ];
+// 「會來」的那一階：要回報的人、當天到場的人都算在這裡
+const INVITE_YES = "已回覆可以";
 
 let calCursor = firstOfMonth(new Date()); // 目前顯示的月份（該月 1 號）
 let editingEventId = null;
@@ -5146,8 +5149,11 @@ function renderInviteList() {
               <button type="button" class="invite-remove" title="移除">×</button>
             </div>
             ${
-              guest
-                ? `<div class="invite-chip-flags"><span class="invite-guest" title="還不在名單上，可以在「活動回報」裡轉成正式名單">未入名單</span></div>`
+              guest || inv.walkIn
+                ? `<div class="invite-chip-flags">
+                     ${guest ? `<span class="invite-guest" title="還不在名單上，可以在「活動回報」裡轉成正式名單">未入名單</span>` : ""}
+                     ${inv.walkIn ? `<span class="invite-walkin" title="當天才來的，不是事先回覆可以">當天到場</span>` : ""}
+                   </div>`
                 : ""
             }
             ${note ? `<div class="invite-chip-note" title="${escapeHtml(note)}">${escapeHtml(note)}</div>` : ""}
@@ -5238,6 +5244,31 @@ async function addInviteByEntryId(entryId) {
   await persistInvites();
   // 加進來時就已經是「已邀約待回覆」之類的話，那也是一次聯絡
   await logInviteTalk(entryId, status);
+}
+
+// 當天才來的人：沒邀約（或回了不行）卻出現在現場。
+// 要回報得到他，就得在邀約名單裡——放進「已回覆可以」那一欄（他人確實來了），
+// 另外標記 walkIn，看板與回應一覽才看得出他是當天才加的，不是事先答應的。
+// 已經在名單上但狀態不是「可以」的，就直接把他搬過去。
+async function addWalkIn(entryId, guestName = "") {
+  if (!entryId) return;
+  const existing = editingEventInvites.find((i) => i.entryId === entryId);
+  if (existing) {
+    existing.status = INVITE_YES;
+    existing.walkIn = true;
+  } else {
+    editingEventInvites.push({
+      entryId,
+      status: INVITE_YES,
+      walkIn: true,
+      ...(guestName ? { guestName } : {}),
+    });
+  }
+  newInvitePerson.value = "";
+  inviteAiStatus.textContent = `已把「${entryName(entryId) || guestName}」記成當天到場，活動回報裡就有他了。`;
+  renderInviteList();
+  hideInviteSuggestions();
+  await persistInvites();
 }
 
 // 把邀約名單整理成一段文字，貼到群組裡報告用。
@@ -5347,46 +5378,68 @@ async function persistInvites() {
   }
 }
 
+// 輸入框打的字是指名單上的誰。兩顆按鈕（加入、當天來的人）共用同一套判斷。
+// 回傳 { entry } ＝找到了；{ guest: 名字 } ＝名單上沒有，要當來賓加；
+// null ＝已經講過原因了（訊息留在提示列），不要繼續。
+// walkIn 時連已經在邀約名單裡的人也算找到——他回了「不行」卻還是來了，
+// 那正是要把他搬到「已回覆可以」的時候。
+function resolveTypedPerson(typed, { walkIn = false } = {}) {
+  const invited = new Set(editingEventInvites.map((i) => i.entryId));
+  const pool = walkIn ? allEntries : allEntries.filter((en) => !invited.has(en.id));
+  // 先找完全相同的姓名，其次接受部分輸入（只在唯一時才自動選，避免加錯人）
+  const exact = pool.find((en) => (en.name || "").trim() === typed);
+  const partial = pool.filter((en) => (en.name || "").includes(typed));
+  const match = exact || (partial.length === 1 ? partial[0] : null);
+  if (match) return { entry: match };
+
+  if (!walkIn && allEntries.some((en) => (en.name || "").trim() === typed)) {
+    inviteAiStatus.textContent = `「${typed}」已經在邀約名單裡了。`;
+    newInvitePerson.focus();
+    return null;
+  }
+  if (partial.length > 1) {
+    inviteAiStatus.textContent = `符合「${typed}」的有多位，請從清單中點選。`;
+    newInvitePerson.focus();
+    return null;
+  }
+  // 名單上沒有這個人：講清楚，讓他自己決定要不要先把名字掛上去。
+  // 活動現場常常臨時多一位，當下沒空建名單，但那個人該出現在邀約裡。
+  if (
+    !confirm(
+      `「${typed}」還不在名單上。\n\n` +
+        `要先用這個名字加進這場活動嗎？\n` +
+        "之後在「活動回報」裡可以把他轉成正式名單（補系級、成全狀況那些）。"
+    )
+  ) {
+    newInvitePerson.focus();
+    return null;
+  }
+  return { guest: typed };
+}
+
 addInviteBtn.addEventListener("click", async () => {
   const typed = newInvitePerson.value.trim();
   if (!typed) {
     newInvitePerson.focus();
     return;
   }
-  const invited = new Set(editingEventInvites.map((i) => i.entryId));
-  const notInvited = allEntries.filter((en) => !invited.has(en.id));
-  // 先找完全相同的姓名，其次接受部分輸入（只在唯一時才自動選，避免加錯人）
-  const exact = notInvited.find((en) => (en.name || "").trim() === typed);
-  const partial = notInvited.filter((en) => (en.name || "").includes(typed));
-  const match = exact || (partial.length === 1 ? partial[0] : null);
+  const hit = resolveTypedPerson(typed);
+  if (!hit) return;
+  if (hit.guest) await addGuestInvite(typed);
+  else await addInviteByEntryId(hit.entry.id);
+});
 
-  if (!match) {
-    if (allEntries.some((en) => (en.name || "").trim() === typed)) {
-      inviteAiStatus.textContent = `「${typed}」已經在邀約名單裡了。`;
-      newInvitePerson.focus();
-      return;
-    }
-    if (partial.length > 1) {
-      inviteAiStatus.textContent = `符合「${typed}」的有多位，請從清單中點選。`;
-      newInvitePerson.focus();
-      return;
-    }
-    // 名單上沒有這個人：講清楚，讓他自己決定要不要先把名字掛上去。
-    // 活動現場常常臨時多一位，當下沒空建名單，但那個人該出現在邀約裡。
-    if (
-      !confirm(
-        `「${typed}」還不在名單上。\n\n` +
-          "要先用這個名字加進這場活動嗎？\n" +
-          "之後在「活動回報」裡可以把他轉成正式名單（補系級、成全狀況那些）。"
-      )
-    ) {
-      newInvitePerson.focus();
-      return;
-    }
-    await addGuestInvite(typed);
+// 當天才出現的人：不管原本有沒有邀約，一鍵記成到場，回報時就看得到他
+walkInBtn.addEventListener("click", async () => {
+  const typed = newInvitePerson.value.trim();
+  if (!typed) {
+    newInvitePerson.focus();
     return;
   }
-  await addInviteByEntryId(match.id);
+  const hit = resolveTypedPerson(typed, { walkIn: true });
+  if (!hit) return;
+  if (hit.guest) await addWalkIn(newGuestId(), typed);
+  else await addWalkIn(hit.entry.id);
 });
 
 // Enter 直接加入，不用移到按鈕
