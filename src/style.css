@@ -3920,3 +3920,53 @@ body:has(.modal:not(.hidden)) .chat-panel {
   color: #2559c4;
   font-weight: 600;
 }
+
+/* 回報裡的「已在名單中」：挑一位名單上的人對應過去 */
+.guest-picker {
+  margin-top: 0.4rem;
+  padding: 0.45rem;
+  border: 1px solid #e2e8f2;
+  border-radius: 8px;
+  background: #f7f9fc;
+}
+
+.guest-picker-input {
+  width: 100%;
+  margin: 0 0 0.35rem;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.85rem;
+}
+
+.guest-picker-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.guest-picker-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid #dfe3e8;
+  border-radius: 999px;
+  background: #fff;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.guest-picker-item:hover {
+  border-color: #2f6fed;
+  background: #eef4ff;
+}
+
+.guest-picker-name {
+  font-weight: 600;
+}
+
+.guest-picker-meta {
+  color: #8a919b;
+  font-size: 0.74rem;
+}

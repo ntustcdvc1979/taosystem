@@ -1941,10 +1941,15 @@ let reportingEventId = null;
 let redoingIds = new Set();
 // 打開這個視窗時，這場是不是「已經回報完」的狀態
 let reportingWasDone = false;
+// 哪一位「還不在名單上」的人正在挑對應的名單，以及挑人用的搜尋字串
+let pickingGuestId = null;
+let guestPickQuery = "";
 
 function openReportModal(eventId) {
   reportingEventId = eventId;
   redoingIds = new Set();
+  pickingGuestId = null;
+  guestPickQuery = "";
   // 這場本來就已經回報完了＝這次是進來改的，不是來收尾的
   reportingWasDone = !!allEvents.find((x) => x.id === eventId)?.attendanceReported;
   renderReportModal();
@@ -2020,6 +2025,50 @@ function renderReportModal() {
   applyReportRowState();
 }
 
+// 名單上有沒有同一個人：用全單位的姓名索引比對（不受身分階梯限制，
+// 不然看不到高階名單的人會以為「名單上沒有」而重複建一筆）。
+// 名字完全一樣的排前面，其次是包含關係（「陳小華」對得上「陳小華(資工)」）。
+function rosterMatches(name, query = "") {
+  const q = (query || name || "").trim();
+  if (!q) return [];
+  const exact = [];
+  const partial = [];
+  rosterNames.forEach((r) => {
+    const n = (r.name || "").trim();
+    if (!n) return;
+    if (n === q) exact.push(r);
+    else if (n.includes(q) || q.includes(n)) partial.push(r);
+  });
+  return [...exact, ...partial];
+}
+
+// 「已在名單中」展開的挑人清單：可以改搜尋字串找別的寫法
+function guestPickerHtml(r) {
+  const query = guestPickQuery;
+  const hits = rosterMatches(r.name, query).slice(0, 12);
+  return `
+    <div class="guest-picker">
+      <input type="text" class="guest-picker-input" data-guest="${escapeHtml(r.id)}"
+             value="${escapeHtml(query || r.name || "")}" placeholder="搜尋名單上的姓名" autocomplete="off" />
+      <div class="guest-picker-list">
+        ${
+          hits.length
+            ? hits
+                .map(
+                  (h) => `
+          <button type="button" class="guest-picker-item" data-pick-entry="${escapeHtml(h.id)}" data-guest="${escapeHtml(r.id)}">
+            <span class="guest-picker-name">${escapeHtml(h.name || "")}</span>
+            ${h.department ? `<span class="guest-picker-meta">${escapeHtml(h.department)}</span>` : ""}
+            ${h.gender ? `<span class="guest-picker-meta">${escapeHtml(h.gender)}</span>` : ""}
+          </button>`
+                )
+                .join("")
+            : `<p class="hint-text">名單上找不到「${escapeHtml(query || r.name || "")}」——那就按「加入名單」建一筆。</p>`
+        }
+      </div>
+    </div>`;
+}
+
 function reportRowHtml(r) {
   const name = escapeHtml(r.name);
   // 已經有人回報過的就顯示結果，要改再按「重新回報」
@@ -2044,14 +2093,29 @@ function reportRowHtml(r) {
   }
   // 還不在名單上的人：先把他建成名單，才有地方寫活動紀錄
   if (r.permission === "guest") {
+    const open = pickingGuestId === r.id;
+    const hits = rosterMatches(r.name);
     return `
       <div class="report-row is-locked is-guest" data-id="${escapeHtml(r.id)}">
         <div class="report-row-head">
           <span class="report-name">${name}</span>
           <span class="report-locked">還不在名單上</span>
+          <button type="button" class="btn-secondary btn-small" data-report-pick="${escapeHtml(r.id)}">${
+            open ? "取消" : "已在名單中"
+          }</button>
           <button type="button" class="btn-primary btn-small" data-report-convert="${escapeHtml(r.id)}">加入名單</button>
         </div>
-        <div class="report-guest-hint">建好之後這場活動的邀約就會指到他，再回來回報。</div>
+        ${
+          open
+            ? guestPickerHtml(r)
+            : `<div class="report-guest-hint">${
+                hits.length
+                  ? `名單上有 ${hits.length} 位名字對得上（${escapeHtml(
+                      hits.slice(0, 3).map((h) => h.name).join("、")
+                    )}${hits.length > 3 ? "…" : ""}）——按「已在名單中」挑一位對應過去，不要重複建。`
+                  : "建好之後這場活動的邀約就會指到他，再回來回報。"
+              }</div>`
+        }
       </div>`;
   }
   // 同階以上的人我改不動，請學長姐來
@@ -2318,7 +2382,73 @@ async function finishGuestConversion(newEntryId) {
   }
 }
 
+// 把這場活動裡的某個「還不在名單上」換成名單上已經有的那一位。
+// 如果那一位本來就在這場的邀約裡（例如他自己回覆過），就把來賓那筆併掉，
+// 不要變成同一個人出現兩次。
+function invitesAfterLink(list, guestId, entryId) {
+  const already = (list || []).some((i) => i.entryId === entryId);
+  return (list || [])
+    .filter((i) => !(already && i.entryId === guestId))
+    .map((i) => (i.entryId === guestId ? { ...i, entryId, guestName: null } : i));
+}
+
+async function linkGuestToEntry(guestId, entryId) {
+  const ev = allEvents.find((x) => x.id === reportingEventId);
+  if (!ev) return;
+  const already = (ev.invites || []).some((i) => i.entryId === entryId);
+  const invites = invitesAfterLink(ev.invites, guestId, entryId);
+  try {
+    await updateDoc(unitDoc(EVENTS_COLLECTION, ev.id), {
+      invites,
+      updatedAt: serverTimestamp(),
+      updatedBy: auth.currentUser?.email || null,
+    });
+    if (editingEventId === ev.id) {
+      editingEventInvites = invites;
+      renderInviteList();
+    }
+    pickingGuestId = null;
+    guestPickQuery = "";
+    reportStatus.textContent = `已對應到名單上的「${entryName(entryId)}」${
+      already ? "（原本就在這場活動裡，已合併）" : ""
+    }。`;
+  } catch (err) {
+    alert("對應失敗：" + err.message);
+  }
+}
+
+reportList.addEventListener("input", (e) => {
+  const box = e.target.closest(".guest-picker-input");
+  if (!box) return;
+  guestPickQuery = box.value;
+  // 重畫整份清單會讓游標跑掉，所以只換挑人的那一段
+  const row = box.closest(".report-row");
+  const target = allEvents
+    .find((x) => x.id === reportingEventId)
+    ?.invites?.find((i) => i.entryId === row?.dataset.id);
+  if (!row || !target) return;
+  const list = row.querySelector(".guest-picker-list");
+  const fresh = document.createElement("div");
+  fresh.innerHTML = guestPickerHtml({ id: row.dataset.id, name: entryName(row.dataset.id) });
+  list.innerHTML = fresh.querySelector(".guest-picker-list").innerHTML;
+});
+
 reportList.addEventListener("click", (e) => {
+  // 「已在名單中」：展開／收起挑人清單
+  const pick = e.target.closest("[data-report-pick]");
+  if (pick) {
+    const id = pick.dataset.reportPick;
+    pickingGuestId = pickingGuestId === id ? null : id;
+    guestPickQuery = "";
+    renderReportModal();
+    reportList.querySelector(".guest-picker-input")?.focus();
+    return;
+  }
+  const chosen = e.target.closest("[data-pick-entry]");
+  if (chosen) {
+    linkGuestToEntry(chosen.dataset.guest, chosen.dataset.pickEntry);
+    return;
+  }
   const convert = e.target.closest("[data-report-convert]");
   if (convert) {
     startGuestConversion(convert.dataset.reportConvert);
