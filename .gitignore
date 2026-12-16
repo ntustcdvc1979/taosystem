@@ -75,3 +75,6 @@ vite.config.ts.timestamp-*
 *.njsproj
 *.sln
 *.sw?
+
+# 本機的分析／筆記輸出，不屬於專案
+指令歷史分析.txt
