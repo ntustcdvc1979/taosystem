@@ -3970,3 +3970,14 @@ body:has(.modal:not(.hidden)) .chat-panel {
   color: #8a919b;
   font-size: 0.74rem;
 }
+
+/* 下拉清單上標出他在這場活動目前的邀約狀況（已經在名單裡的人也會列出來） */
+.suggestion-status {
+  margin-left: auto;
+  padding: 0.02rem 0.4rem;
+  border-radius: 999px;
+  background: #eef2fb;
+  color: #3a5fa8;
+  font-size: 0.7rem;
+  white-space: nowrap;
+}

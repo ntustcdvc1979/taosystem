@@ -5309,6 +5309,9 @@ function renderInviteList() {
 // 之前一聚焦就把整份名單攤開，等於每次要加人都先被一張清單擋住視線。
 const INVITE_SUGGEST_MIN = 1;
 
+// 剛剛從下拉清單點選的那一位。再打字就作廢（打的字已經不是他了）。
+let pickedInviteEntryId = null;
+
 function renderInviteSuggestions() {
   // 只有點進輸入框時才顯示，避免一開啟活動就掛著一張下拉清單；
   // 但清單已經開著就留著——手機上手指按下去輸入框會先失焦，
@@ -5327,9 +5330,10 @@ function renderInviteSuggestions() {
     return;
   }
 
-  const invited = new Set(editingEventInvites.map((i) => i.entryId));
+  // 已經在邀約名單裡的人也列出來（標出目前狀況）：點名字不會直接加進去，
+  // 所以列著不會誤加，而且「他回覆不行卻還是來了」正是要從這裡挑他再按「當天來的人」。
+  const invited = new Map(editingEventInvites.map((i) => [i.entryId, i.status]));
   const matches = invitableEntries()
-    .filter((en) => !invited.has(en.id))
     .filter((en) =>
       // 索引來的只有姓名與系級可以搜；看得到的名單連背景一起搜
       [en.name, en.department, en._fromIndex ? "" : getBackground(en)]
@@ -5349,12 +5353,12 @@ function renderInviteSuggestions() {
   }
 
   inviteSuggestions.innerHTML = matches
-    .map(
-      (en) =>
-        `<div class="invite-suggestion" data-id="${en.id}">${escapeHtml(en.name)}${
-          en.department ? `<span class="suggestion-meta">${escapeHtml(en.department)}</span>` : ""
-        }</div>`
-    )
+    .map((en) => {
+      const status = invited.get(en.id);
+      return `<div class="invite-suggestion" data-id="${en.id}" data-name="${escapeHtml(en.name || "")}">${escapeHtml(en.name)}${
+        en.department ? `<span class="suggestion-meta">${escapeHtml(en.department)}</span>` : ""
+      }${status ? `<span class="suggestion-status">${escapeHtml(status)}</span>` : ""}</div>`;
+    })
     .join("");
   inviteSuggestions.classList.remove("hidden");
 }
@@ -5477,6 +5481,7 @@ function scheduleInviteSuggestions(delay = 180) {
 }
 
 newInvitePerson.addEventListener("input", (e) => {
+  pickedInviteEntryId = null; // 自己改過字就不算先前點選的那一位
   if (e.isComposing) return;
   scheduleInviteSuggestions();
 });
@@ -5493,7 +5498,15 @@ document.addEventListener(
   true
 );
 
-bindPick(inviteSuggestions, ".invite-suggestion", (item) => addInviteByEntryId(item.dataset.id));
+// 點清單上的名字只是「選好是誰」，不會直接加進去——
+// 現在有兩顆按鈕（加入／當天來的人），點一下就加等於幫人決定了是哪一種。
+bindPick(inviteSuggestions, ".invite-suggestion", (item) => {
+  pickedInviteEntryId = item.dataset.id;
+  newInvitePerson.value = item.dataset.name || "";
+  hideInviteSuggestions();
+  newInvitePerson.focus();
+  inviteAiStatus.textContent = `已選「${item.dataset.name || ""}」——再按「加入」或「＋ 當天來的人」。`;
+});
 
 async function persistInvites() {
   if (!editingEventId) return;
@@ -5515,6 +5528,17 @@ async function persistInvites() {
 // 那正是要把他搬到「已回覆可以」的時候。
 function resolveTypedPerson(typed, { walkIn = false } = {}) {
   const invited = new Set(editingEventInvites.map((i) => i.entryId));
+  // 剛剛從清單上點過名字：就用那一位，不要再猜一次
+  // （同名同姓時猜得到的只會是第一個）
+  const picked = pickedInviteEntryId && allEntries.find((en) => en.id === pickedInviteEntryId);
+  if (picked && (picked.name || "").trim() === typed) {
+    if (!walkIn && invited.has(picked.id)) {
+      inviteAiStatus.textContent = `「${typed}」已經在邀約名單裡了——當天真的來了的話按「＋ 當天來的人」。`;
+      newInvitePerson.focus();
+      return null;
+    }
+    return { entry: picked };
+  }
   const pool = walkIn ? allEntries : allEntries.filter((en) => !invited.has(en.id));
   // 先找完全相同的姓名，其次接受部分輸入（只在唯一時才自動選，避免加錯人）
   const exact = pool.find((en) => (en.name || "").trim() === typed);
